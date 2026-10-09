@@ -441,6 +441,21 @@ export function App() {
               </div>
 
               <div className="flex items-center gap-2">
+                <input
+                  type="file"
+                  multiple
+                  accept="video/*,image/*,application/*"
+                  ref={stagingInputRef}
+                  onChange={handleStagingFiles}
+                  className="hidden"
+                />
+                <button
+                  onClick={() => stagingInputRef.current?.click()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-stone-100 hover:bg-stone-200 text-stone-700 text-xs font-semibold border border-stone-200 transition-colors"
+                >
+                  <PlusCircle className="w-3.5 h-3.5 text-stone-500" />
+                  <span>Add More</span>
+                </button>
                 <span className="text-xs font-bold px-3 py-1 rounded-full bg-stone-100 text-stone-800 border border-stone-200">
                   {stagedFiles.length} file{stagedFiles.length > 1 ? 's' : ''} ({formatBytes(totalStagedSize)})
                 </span>
