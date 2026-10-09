@@ -4,13 +4,13 @@
 
 @layer base {
   body {
-    background-color: #050505;
-    color: #FAFAFA;
+    background-color: #FAF7F2;
+    color: #1C1917;
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   }
 }
 
-/* Custom dark scrollbar */
+/* Custom editorial light scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -21,34 +21,52 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: rgba(28, 25, 23, 0.15);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.25);
+  background: rgba(28, 25, 23, 0.3);
 }
 
-/* Obsidian Glass & Deep Void Card Surfaces */
-.obsidian-card {
-  background: rgba(18, 18, 20, 0.75);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 8px 32px 0 rgba(0, 0, 0, 0.4);
+/* Organic Editorial Card Surfaces */
+.editorial-card {
+  background: #FFFFFF;
+  border: 1px solid rgba(231, 229, 228, 0.8);
+  box-shadow: 0 4px 20px -2px rgba(28, 25, 23, 0.04), 0 2px 6px -1px rgba(28, 25, 23, 0.02);
 }
 
-.obsidian-card-hover {
+.editorial-card-hover {
   transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
-.obsidian-card-hover:hover {
-  border-color: rgba(255, 255, 255, 0.18);
-  background: rgba(24, 24, 27, 0.85);
-  box-shadow: 0 12px 40px 0 rgba(0, 0, 0, 0.6), 0 0 20px 0 rgba(255, 255, 255, 0.03);
+.editorial-card-hover:hover {
+  border-color: rgba(214, 211, 209, 1);
+  box-shadow: 0 12px 30px -4px rgba(28, 25, 23, 0.08), 0 4px 12px -2px rgba(28, 25, 23, 0.04);
 }
 
-/* Ambient Radial Top Glow */
-.ambient-glow {
-  background: radial-gradient(circle at 50% -20%, rgba(255, 255, 255, 0.06), transparent 70%);
+/* Concentric Radar Ring Animations */
+@keyframes radar-pulse {
+  0% {
+    transform: scale(0.95);
+    opacity: 0.8;
+  }
+  50% {
+    transform: scale(1.03);
+    opacity: 0.4;
+  }
+  100% {
+    transform: scale(0.95);
+    opacity: 0.8;
+  }
 }
+
+.radar-ring {
+  animation: radar-pulse 4s ease-in-out infinite;
+}
+
+.radar-ring-delayed {
+  animation: radar-pulse 4s ease-in-out infinite;
+  animation-delay: 2s;
+}
+

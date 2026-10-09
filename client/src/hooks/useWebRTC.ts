@@ -94,39 +94,38 @@ export function useWebRTC() {
         roomCode: effectiveRoom,
       });
 
-      // Determine signaling WebSocket URL:
-      // 1. Env variable VITE_SIGNALING_URL (e.g. wss://lan-courier.onrender.com/ws)
-      // 2. Direct Render URL wss://lan-courier.onrender.com/ws
-      // 3. Local direct :8080 or proxied /ws
-      const envSignalingUrl = import.meta.env.VITE_SIGNALING_URL;
-      const renderWsBase = 'wss://lan-courier.onrender.com/ws';
-      
-      let targetUrl: string;
-      if (envSignalingUrl) {
-        const separator = envSignalingUrl.includes('?') ? '&' : '?';
-        targetUrl = `${envSignalingUrl}${separator}${queryParams.toString()}`;
-      } else if (window.location.hostname !== 'localhost' && !window.location.hostname.startsWith('192.168.') && !window.location.hostname.startsWith('10.') && !window.location.hostname.startsWith('172.')) {
-        targetUrl = `${renderWsBase}?${queryParams.toString()}`;
+      // Target WS URL determination:
+      // Priority 1: import.meta.env.VITE_WS_URL or VITE_SIGNALING_URL
+      // Priority 2: Fallback to ${protocol}//${window.location.hostname}:8080/ws
+      // Priority 3: Relative path ${protocol}//${host}/ws
+      const envWsUrl = import.meta.env.VITE_WS_URL || import.meta.env.VITE_SIGNALING_URL;
+      let primaryUrl: string;
+
+      if (envWsUrl) {
+        const separator = envWsUrl.includes('?') ? '&' : '?';
+        primaryUrl = `${envWsUrl}${separator}${queryParams.toString()}`;
       } else {
-        targetUrl = `${renderWsBase}?${queryParams.toString()}`;
+        primaryUrl = `${protocol}//${hostname}:8080/ws?${queryParams.toString()}`;
       }
 
-      const localFallbackUrl = `${protocol}//${hostname}:8080/ws?${queryParams.toString()}`;
+      const proxyFallbackUrl = `${protocol}//${host}/ws?${queryParams.toString()}`;
 
       try {
-        wsInstance = new WebSocket(targetUrl);
+        wsInstance = new WebSocket(primaryUrl);
       } catch {
         try {
-          wsInstance = new WebSocket(localFallbackUrl);
-        } catch {
-          wsInstance = new WebSocket(`${protocol}//${host}/ws?${queryParams.toString()}`);
+          wsInstance = new WebSocket(proxyFallbackUrl);
+        } catch (e) {
+          console.error('[Signaling] Failed to construct WebSocket:', e);
         }
       }
+
+      if (!wsInstance) return;
       wsRef.current = wsInstance;
 
       wsInstance.onopen = () => {
         if (!isMounted) return;
-        console.log(`[Signaling] Connected to Studio Hub in room [${effectiveRoom}] via ${targetUrl}`);
+        console.log(`[Signaling] Connected to Hub room [${effectiveRoom}] via ${wsInstance?.url}`);
         setIsConnected(true);
         if (!hasPlayedConnectSound) {
           playConnectSound();
@@ -141,10 +140,10 @@ export function useWebRTC() {
       };
 
       wsInstance.onerror = () => {
-        // If primary connection fails, fallback to local or proxied
-        if (wsInstance && wsInstance.url.includes('onrender.com')) {
+        // If primary connection to direct 8080 fails, try proxy
+        if (wsInstance && !wsInstance.url.includes(host) && host) {
           try {
-            const fallbackWs = new WebSocket(localFallbackUrl);
+            const fallbackWs = new WebSocket(proxyFallbackUrl);
             wsRef.current = fallbackWs;
             fallbackWs.onopen = wsInstance.onopen;
             fallbackWs.onclose = wsInstance.onclose;
@@ -308,7 +307,7 @@ export function useWebRTC() {
         if (env.payload?.encrypted) {
           playSecretSound();
           const newSecret: SecretNote = {
-            id: env.payload.id || crypto.randomUUID(),
+            id: env.payload.id || (crypto.randomUUID ? crypto.randomUUID() : 'sec-' + Math.random().toString(36).substring(2, 9)),
             senderName: env.payload.senderName || 'Studio Peer',
             encrypted: env.payload.encrypted,
             timestamp: Date.now(),
@@ -355,7 +354,7 @@ export function useWebRTC() {
     channel.binaryType = 'arraybuffer';
 
     channel.onopen = () => {
-      console.log(`[DataChannel] Active & Ready with Studio Peer: ${peerId}`);
+      console.log(`[DataChannel] Active & Ready with Peer: ${peerId}`);
     };
 
     channel.onmessage = (event) => {
@@ -375,10 +374,10 @@ export function useWebRTC() {
   // 5. Handle Control Headers (MIME & Metadata Preservation)
   const handleDataChannelControl = (control: any, peerId: string) => {
     if (control.type === 'start' || control.type === 'file-start' || control.type === 'file-meta') {
-      const transferId = control.id || control.fileId || (control.metadata && control.metadata.id) || crypto.randomUUID();
+      const transferId = control.id || control.fileId || (control.metadata && control.metadata.id) || (crypto.randomUUID ? crypto.randomUUID() : 'tx-' + Math.random().toString(36).substring(2, 9));
       const fileName = control.name || (control.metadata && control.metadata.name) || 'media-beam';
       const fileSize = control.size || (control.metadata && control.metadata.size) || 0;
-      const mimeType = control.mimeType || control.type_mime || (control.metadata && control.metadata.type) || 'video/mp4';
+      const mimeType = control.mimeType || control.type_mime || (control.metadata && control.metadata.type) || 'application/octet-stream';
 
       const metadata: FileMetadata = {
         id: transferId,
@@ -486,7 +485,7 @@ export function useWebRTC() {
 
     playTransferCompleteSound();
 
-    const blob = new Blob(buf.chunks, { type: buf.metadata.type || 'video/mp4' });
+    const blob = new Blob(buf.chunks, { type: buf.metadata.type || 'application/octet-stream' });
     const downloadUrl = URL.createObjectURL(blob);
     const durationMs = Date.now() - buf.startTime;
     const finalSpeed = durationMs > 0 ? (buf.metadata.size / (1024 * 1024)) / (durationMs / 1000) : 0;
@@ -495,7 +494,7 @@ export function useWebRTC() {
       id: transferId,
       name: buf.metadata.name,
       size: buf.metadata.size,
-      type: buf.metadata.type || 'video/mp4',
+      type: buf.metadata.type || 'application/octet-stream',
       blob,
       downloadUrl,
       senderName: buf.senderName,
@@ -569,7 +568,7 @@ export function useWebRTC() {
       name: items.length > 1 ? `${firstItem.file.name} (+${items.length - 1} files)` : firstItem.file.name,
       relativePath: firstItem.relativePath,
       size: totalBatchSize,
-      type: firstItem.file.type || 'video/mp4',
+      type: firstItem.file.type || 'application/octet-stream',
       chunkCount: Math.ceil(totalBatchSize / CHUNK_SIZE),
       chunkSize: CHUNK_SIZE,
     };
@@ -648,7 +647,7 @@ export function useWebRTC() {
       name: items.length > 1 ? `${firstItem.file.name} (+${items.length - 1} files)` : firstItem.file.name,
       relativePath: firstItem.relativePath,
       size: totalBatchSize,
-      type: firstItem.file.type || 'video/mp4',
+      type: firstItem.file.type || 'application/octet-stream',
       chunkCount: Math.ceil(totalBatchSize / CHUNK_SIZE),
       chunkSize: CHUNK_SIZE,
     };
@@ -659,7 +658,7 @@ export function useWebRTC() {
       id: transferId,
       name: metadata.name,
       size: metadata.size,
-      mimeType: metadata.type || 'video/mp4',
+      mimeType: metadata.type || 'application/octet-stream',
       metadata,
     }));
 

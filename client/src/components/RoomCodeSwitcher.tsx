@@ -39,50 +39,50 @@ export function RoomCodeSwitcher({
     <div className="relative">
       <button
         onClick={() => setIsOpen(!isOpen)}
-        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-zinc-200 transition-all hover:scale-[1.02] active:scale-[0.98]"
+        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-medium bg-white hover:bg-stone-50 border border-stone-200/90 text-stone-700 transition-all hover:scale-[1.02] active:scale-[0.98] shadow-2xs"
         title="Switch Room or Enter 6-Digit PIN"
       >
         {isCustomRoom ? (
           <>
-            <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-            <span className="font-mono font-bold text-amber-300 tracking-wider">PIN: #{roomCode}</span>
+            <KeyRound className="w-3.5 h-3.5 text-amber-600" />
+            <span className="font-mono font-bold text-amber-700 tracking-wider">PIN: #{roomCode}</span>
           </>
         ) : (
           <>
-            <Globe className="w-3.5 h-3.5 text-emerald-400" />
-            <span className="font-mono text-zinc-300">Room: {roomCode || '#STUDIO-LAN'}</span>
+            <Globe className="w-3.5 h-3.5 text-emerald-600" />
+            <span className="font-mono text-stone-700">Room: {roomCode || '#STUDIO-LAN'}</span>
           </>
         )}
       </button>
 
       {isOpen && (
-        <div className="absolute right-0 mt-2 w-80 bg-[#0D0D10]/95 backdrop-blur-2xl rounded-3xl shadow-[0_16px_48px_rgba(0,0,0,0.8)] border border-white/[0.12] p-5 z-50 animate-fade-in">
-          <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] mb-3">
-            <h4 className="text-base font-bold text-white">
+        <div className="absolute right-0 mt-2 w-80 bg-[#FAF7F2] rounded-3xl shadow-2xl border border-stone-200 p-5 z-50 animate-fade-in">
+          <div className="flex items-center justify-between pb-3 border-b border-stone-200 mb-3">
+            <h4 className="font-serif text-base font-bold text-stone-900">
               Studio Mesh Room
             </h4>
             <button
               onClick={() => setIsOpen(false)}
-              className="w-6 h-6 rounded-full bg-white/[0.08] hover:bg-white/[0.15] flex items-center justify-center text-zinc-400 hover:text-white transition-colors border border-white/10"
+              className="w-6 h-6 rounded-full bg-white hover:bg-stone-100 flex items-center justify-center text-stone-400 hover:text-stone-700 transition-colors border border-stone-200"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <p className="text-xs text-zinc-400 mb-4 leading-relaxed font-medium">
-            Devices on this Wi-Fi pair via <code className="font-mono font-bold text-white bg-white/10 px-1.5 py-0.5 rounded">#STUDIO-LAN</code>. Enter a 6-digit PIN for isolated VLANs/hotspots.
+          <p className="text-xs text-stone-600 mb-4 leading-relaxed font-medium">
+            Devices on this Wi-Fi pair via <code className="font-mono font-bold text-stone-900 bg-white px-1.5 py-0.5 rounded border border-stone-200">#STUDIO-LAN</code>. Enter a PIN for isolated subnet isolation.
           </p>
 
           <form onSubmit={handleSubmit} className="space-y-3">
             <div>
               <div className="flex items-center justify-between mb-1.5">
-                <label className="text-[11px] font-bold uppercase tracking-widest text-zinc-400">
+                <label className="text-[11px] font-bold uppercase tracking-widest text-stone-500">
                   Custom PIN / Room
                 </label>
                 <button
                   type="button"
                   onClick={generateRandomPin}
-                  className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white font-semibold"
+                  className="inline-flex items-center gap-1 text-[11px] text-stone-600 hover:text-stone-900 font-semibold"
                 >
                   <RefreshCw className="w-3 h-3" />
                   <span>Generate</span>
@@ -94,14 +94,14 @@ export function RoomCodeSwitcher({
                 value={pinInput}
                 onChange={(e) => setPinInput(e.target.value.toUpperCase())}
                 placeholder="e.g. 849201"
-                className="w-full px-3 py-2 rounded-2xl text-center font-mono font-bold text-base tracking-widest bg-black/60 border border-white/20 text-white focus:outline-none focus:border-white shadow-inner"
+                className="w-full px-3 py-2 rounded-2xl text-center font-mono font-bold text-base tracking-widest bg-white border border-stone-200 text-stone-900 focus:outline-none focus:border-stone-400 shadow-inner"
               />
             </div>
 
             <button
               type="submit"
               disabled={pinInput.trim().length < 3}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-full bg-white hover:bg-zinc-200 disabled:opacity-40 text-black text-xs font-bold transition-all shadow-[0_0_15px_rgba(255,255,255,0.15)]"
+              className="w-full inline-flex items-center justify-center gap-1.5 py-2.5 px-4 rounded-full bg-stone-900 hover:bg-stone-800 disabled:opacity-40 text-white text-xs font-bold transition-all shadow-xs"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Join Custom PIN Room</span>
@@ -109,16 +109,16 @@ export function RoomCodeSwitcher({
           </form>
 
           {isCustomRoom && (
-            <div className="mt-3 pt-3 border-t border-white/[0.08]">
+            <div className="mt-3 pt-3 border-t border-stone-200">
               <button
                 type="button"
                 onClick={() => {
                   onResetToSubnet();
                   setIsOpen(false);
                 }}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-full bg-white/[0.06] hover:bg-white/[0.12] text-zinc-300 border border-white/10 text-xs font-semibold transition-colors"
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-full bg-white hover:bg-stone-100 text-stone-700 border border-stone-200 text-xs font-semibold transition-colors"
               >
-                <Radio className="w-3.5 h-3.5 text-emerald-400" />
+                <Radio className="w-3.5 h-3.5 text-emerald-600" />
                 <span>Reset to Default Studio Room</span>
               </button>
             </div>

@@ -12,23 +12,23 @@ export const TransferLedger: React.FC<TransferLedgerProps> = ({ ledger, onClearL
   if (ledger.length === 0) return null;
 
   return (
-    <div className="bg-[#0D0D10]/90 backdrop-blur-xl rounded-3xl p-6 sm:p-7 border border-white/[0.08] shadow-[0_8px_32px_rgba(0,0,0,0.5)] space-y-4">
-      <div className="flex items-center justify-between pb-3.5 border-b border-white/[0.08]">
+    <div className="bg-white rounded-3xl p-6 sm:p-7 border border-stone-200/80 shadow-xs space-y-4">
+      <div className="flex items-center justify-between pb-3.5 border-b border-stone-100">
         <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-2xl bg-white/[0.06] border border-white/10 flex items-center justify-center text-white">
-            <History className="w-4 h-4 text-white" />
+          <div className="w-9 h-9 rounded-2xl bg-stone-100 border border-stone-200 flex items-center justify-center text-stone-700">
+            <History className="w-4 h-4 text-stone-700" />
           </div>
           <div>
-            <h3 className="text-lg font-bold text-white leading-tight">
+            <h3 className="font-serif text-lg font-bold text-stone-900 leading-tight">
               Transfer Ledger
             </h3>
-            <p className="text-xs text-zinc-400 font-medium">Session transfer audit history</p>
+            <p className="text-xs text-stone-500 font-medium">Session audit history</p>
           </div>
         </div>
 
         <button
           onClick={onClearLedger}
-          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium text-zinc-400 hover:text-rose-400 hover:bg-rose-500/10 transition-colors border border-transparent hover:border-rose-500/20"
+          className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-medium text-stone-500 hover:text-rose-600 hover:bg-rose-50 transition-colors border border-transparent hover:border-rose-200"
           title="Clear Session History"
         >
           <Trash2 className="w-3.5 h-3.5" />
@@ -36,10 +36,10 @@ export const TransferLedger: React.FC<TransferLedgerProps> = ({ ledger, onClearL
         </button>
       </div>
 
-      <div className="divide-y divide-white/[0.06] overflow-x-auto">
+      <div className="divide-y divide-stone-100 overflow-x-auto">
         <table className="w-full text-left text-xs">
           <thead>
-            <tr className="text-zinc-500 uppercase tracking-widest font-bold text-[10px]">
+            <tr className="text-stone-400 uppercase tracking-widest font-bold text-[10px]">
               <th className="pb-2.5 font-bold">Direction</th>
               <th className="pb-2.5 font-bold">File Details</th>
               <th className="pb-2.5 font-bold hidden sm:table-cell">Peer</th>
@@ -47,63 +47,63 @@ export const TransferLedger: React.FC<TransferLedgerProps> = ({ ledger, onClearL
               <th className="pb-2.5 font-bold text-right">Time & Status</th>
             </tr>
           </thead>
-          <tbody className="divide-y divide-white/[0.06]">
+          <tbody className="divide-y divide-stone-100">
             {ledger.map((entry) => {
               const isSent = entry.direction === 'sending';
               return (
-                <tr key={entry.id} className="hover:bg-white/[0.02] transition-colors">
+                <tr key={entry.id} className="hover:bg-stone-50/60 transition-colors">
                   <td className="py-3.5 pr-3">
                     <div className="flex items-center gap-2">
                       <span
                         className={`w-7 h-7 rounded-xl flex items-center justify-center ${
-                          isSent ? 'bg-white/[0.08] text-white border border-white/20' : 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                          isSent ? 'bg-stone-100 text-stone-800 border border-stone-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                         }`}
                       >
                         {isSent ? <ArrowUpRight className="w-3.5 h-3.5" /> : <ArrowDownLeft className="w-3.5 h-3.5" />}
                       </span>
-                      <span className="font-semibold text-zinc-300 capitalize hidden sm:inline">
+                      <span className="font-semibold text-stone-700 capitalize hidden sm:inline">
                         {isSent ? 'Sent' : 'Received'}
                       </span>
                     </div>
                   </td>
 
                   <td className="py-3.5 pr-3 max-w-[180px] sm:max-w-xs">
-                    <p className="font-bold text-white truncate" title={entry.fileName}>
+                    <p className="font-bold text-stone-900 truncate" title={entry.fileName}>
                       {entry.fileName}
                     </p>
-                    <p className="text-[11px] text-zinc-400 sm:hidden">
+                    <p className="text-[11px] text-stone-500 sm:hidden">
                       {formatBytes(entry.fileSize)} • {entry.peerName}
                     </p>
                   </td>
 
-                  <td className="py-3.5 pr-3 hidden sm:table-cell font-medium text-zinc-300">
+                  <td className="py-3.5 pr-3 hidden sm:table-cell font-medium text-stone-700">
                     {entry.peerName}
                   </td>
 
-                  <td className="py-3.5 pr-3 hidden md:table-cell font-mono text-zinc-400">
+                  <td className="py-3.5 pr-3 hidden md:table-cell font-mono text-stone-500">
                     {formatBytes(entry.fileSize)}
                   </td>
 
                   <td className="py-3.5 text-right">
                     <div className="flex flex-col items-end gap-0.5">
-                      <span className="font-mono text-[11px] text-zinc-500">
+                      <span className="font-mono text-[11px] text-stone-400">
                         {new Date(entry.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
                       </span>
                       <span
                         className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider ${
                           entry.status === 'completed'
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
+                            ? 'text-emerald-600'
+                            : 'text-rose-600'
                         }`}
                       >
                         {entry.status === 'completed' ? (
                           <>
-                            <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                            <CheckCircle2 className="w-3 h-3 text-emerald-600" />
                             <span>Done</span>
                           </>
                         ) : (
                           <>
-                            <XCircle className="w-3 h-3 text-rose-400" />
+                            <XCircle className="w-3 h-3 text-rose-600" />
                             <span className="capitalize">{entry.status}</span>
                           </>
                         )}

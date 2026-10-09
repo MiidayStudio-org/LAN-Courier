@@ -16,6 +16,7 @@ import (
 )
 
 func main() {
+	// 1. Read dynamic PORT from environment with fallback to "8080" for Render/cloud hosting
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
@@ -28,34 +29,42 @@ func main() {
 	if dbURL != "" {
 		database, err = db.NewDatabase(dbURL)
 		if err != nil {
-			log.Printf("[Warn] Neon PostgreSQL not reachable (%v). Operating without persistence.", err)
+			log.Printf("[Warn] Database not reachable (%v). Operating without persistence.", err)
 		}
 	} else {
 		log.Println("[Info] No DATABASE_URL provided. Operating in zero-cloud ledger-free mode.")
 	}
 
-	// Thread-safe in-memory room hub (Zero Redis)
+	// 2. Thread-safe in-memory room hub (Zero Redis)
 	hub := websocket.NewHub(database)
 	go hub.Run()
 
 	mux := http.NewServeMux()
 
-	// 1. Mobile Reachability Ping Health Check Endpoint
+	// 3. Mobile Reachability Ping Health Check Endpoint
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
 		enableCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = fmt.Fprint(w, "pong")
 	})
 
-	// 2. WebSocket Signaling Route with Permissive CORS Handshake
+	// 4. WebSocket Signaling Route with Permissive CORS Handshake
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		hub.ServeWS(w, r)
 	})
 
-	// 3. API Health Status
+	// 5. API Health Status
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
 		enableCORS(w, r)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":    "healthy",
@@ -65,7 +74,7 @@ func main() {
 		})
 	})
 
-	// 4. Optional Transfer Audit Endpoint
+	// 6. Transfer Audit Endpoint
 	mux.HandleFunc("/api/transfers", func(w http.ResponseWriter, r *http.Request) {
 		enableCORS(w, r)
 		if r.Method == http.MethodOptions {
@@ -101,8 +110,10 @@ func main() {
 		})
 	})
 
+	// 7. Bind explicitly to 0.0.0.0:PORT
+	listenAddr := "0.0.0.0:" + port
 	server := &http.Server{
-		Addr:         "0.0.0.0:" + port,
+		Addr:         listenAddr,
 		Handler:      mux,
 		ReadTimeout:  15 * time.Second,
 		WriteTimeout: 15 * time.Second,
@@ -110,13 +121,13 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("🚀 CourierStudio Go WebSocket Hub listening on http://0.0.0.0:%s", port)
+		log.Printf("🚀 CourierStudio Go WebSocket Hub listening on http://%s", listenAddr)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("[Server Notice] Listen on :%s encountered: %v. (If already running, service remains available)", port, err)
+			log.Printf("[Server Notice] Listen on %s encountered: %v. (If already running, service remains available)", listenAddr, err)
 		}
 	}()
 
-	// Graceful shutdown
+	// Graceful shutdown handling
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
