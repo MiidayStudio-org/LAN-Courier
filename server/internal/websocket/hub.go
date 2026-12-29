@@ -1,17 +1,27 @@
 package websocket
 
 import (
-	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
+	"strings"
 	"sync"
-	"time"
 
 	"github.com/google/uuid"
-	"github.com/miidaystudio/lan-courier/server/internal/db"
+	"github.com/gorilla/websocket"
 	"github.com/miidaystudio/lan-courier/server/internal/subnet"
 )
+
+const DefaultRoom = "STUDIO-LAN"
+
+var upgrader = websocket.Upgrader{
+	ReadBufferSize:  1024,
+	WriteBufferSize: 1024,
+	CheckOrigin: func(r *http.Request) bool {
+		return true
+	},
+}
 
 type PeerDTO struct {
 	ID         string `json:"id"`
@@ -21,28 +31,62 @@ type PeerDTO struct {
 	IP         string `json:"ip"`
 }
 
+// Hub is a thread-safe in-memory signaling broker (zero Redis, zero database).
 type Hub struct {
-	// In-memory thread-safe rooms registry: roomCode -> peerId -> *Client
-	rooms   map[string]map[string]*Client
-	clients map[string]*Client // Fast peerId -> *Client index
+	rooms   map[string]map[string]*Client // roomCode -> peerID -> *Client
+	clients map[string]*Client            // peerID -> *Client
 	mu      sync.RWMutex
 
 	Register   chan *Client
 	Unregister chan *Client
 	Route      chan *Envelope
-
-	db *db.Database
 }
 
-func NewHub(database *db.Database) *Hub {
+func NewHub() *Hub {
 	return &Hub{
 		rooms:      make(map[string]map[string]*Client),
 		clients:    make(map[string]*Client),
 		Register:   make(chan *Client),
 		Unregister: make(chan *Client),
 		Route:      make(chan *Envelope),
-		db:         database,
 	}
+}
+
+func normalizeRoom(room string) string {
+	trimmed := strings.TrimSpace(room)
+	trimmed = strings.TrimPrefix(trimmed, "#")
+	if trimmed == "" {
+		return DefaultRoom
+	}
+	return strings.ToUpper(trimmed)
+}
+
+// extractClientIP retrieves client IP from X-Real-IP, X-Forwarded-For, or RemoteAddr (port stripped).
+func extractClientIP(r *http.Request) string {
+	var rawIP string
+	if ip := r.Header.Get("X-Real-IP"); ip != "" {
+		rawIP = strings.TrimSpace(ip)
+	} else if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		parts := strings.Split(xff, ",")
+		if len(parts) > 0 {
+			rawIP = strings.TrimSpace(parts[0])
+		}
+	} else {
+		host, _, err := net.SplitHostPort(r.RemoteAddr)
+		if err == nil {
+			rawIP = host
+		} else {
+			rawIP = r.RemoteAddr
+		}
+	}
+
+	rawIP = strings.TrimPrefix(rawIP, "::ffff:")
+	if rawIP == "127.0.0.1" || rawIP == "::1" || rawIP == "localhost" || rawIP == "" {
+		if lanIP := subnet.GetPrimaryHostLANIP(); lanIP != "" {
+			return lanIP
+		}
+	}
+	return rawIP
 }
 
 func (h *Hub) Run() {
@@ -58,18 +102,7 @@ func (h *Hub) Run() {
 			currentRoom := client.RoomCode
 			h.mu.Unlock()
 
-			log.Printf("[Hub] Client Joined: %s (%s) | Room: %s", client.DeviceName, client.ID, currentRoom)
-
-			// Persist room to Neon PostgreSQL
-			if h.db != nil {
-				go func(code string) {
-					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-					defer cancel()
-					_ = h.db.UpsertRoom(ctx, code)
-				}(currentRoom)
-			}
-
-			// Broadcast updated peer list to entire room
+			log.Printf("[Hub] Client Joined: %s (%s) | IP: %s | Room: %s", client.DeviceName, client.ID, client.IP, currentRoom)
 			h.broadcastPeerList(currentRoom)
 
 		case client := <-h.Unregister:
@@ -88,44 +121,54 @@ func (h *Hub) Run() {
 			h.mu.Unlock()
 
 			log.Printf("[Hub] Client Left: %s (%s) | Room: %s", client.DeviceName, client.ID, roomCode)
-
-			// Broadcast updated peer list to remaining room members
 			h.broadcastPeerList(roomCode)
 
 		case env := <-h.Route:
-			// If target peer ID is specified ("to"), deliver directly
 			if env.To != "" {
+				// Direct signaling between peers in the same room by socket ID
 				h.mu.RLock()
-				targetClient, exists := h.clients[env.To]
+				targetClient, targetExists := h.clients[env.To]
+				senderClient, senderExists := h.clients[env.From]
+				sameRoom := targetExists && (!senderExists || targetClient.RoomCode == senderClient.RoomCode)
 				h.mu.RUnlock()
 
-				if exists {
-					b, err := json.Marshal(env)
-					if err == nil {
+				if sameRoom {
+					if b, err := json.Marshal(env); err == nil {
 						select {
 						case targetClient.Send <- b:
 						default:
-							log.Printf("[Hub] Buffer full for target peer: %s", env.To)
+							log.Printf("[Hub] Send buffer full for target peer: %s", env.To)
 						}
 					}
 				}
-			} else if env.RoomCode != "" {
-				// Broadcast to specified room
-				h.broadcastEnvelopeToRoom(env.RoomCode, env.From, *env)
+			} else {
+				// Room broadcast (excluding sender)
+				targetRoom := normalizeRoom(env.RoomCode)
+				if env.RoomCode == "" {
+					h.mu.RLock()
+					if sender, ok := h.clients[env.From]; ok {
+						targetRoom = sender.RoomCode
+					}
+					h.mu.RUnlock()
+				}
+				h.broadcastEnvelopeToRoom(targetRoom, env.From, *env)
 			}
 		}
 	}
 }
 
-// SwitchRoom moves a client to a new 6-digit PIN room or subnet room
+// SwitchRoom moves a client seamlessly between STUDIO-LAN and ephemeral CODE-XXXXXX rooms.
 func (h *Hub) SwitchRoom(client *Client, newRoomCode string) {
-	if newRoomCode == "" {
-		newRoomCode = "#STUDIO-LAN"
-	}
+	targetRoom := normalizeRoom(newRoomCode)
+
 	h.mu.Lock()
 	oldRoomCode := client.RoomCode
+	if oldRoomCode == targetRoom {
+		h.mu.Unlock()
+		h.broadcastPeerList(targetRoom)
+		return
+	}
 
-	// Remove from old room
 	if oldRoom, ok := h.rooms[oldRoomCode]; ok {
 		delete(oldRoom, client.ID)
 		if len(oldRoom) == 0 {
@@ -133,31 +176,18 @@ func (h *Hub) SwitchRoom(client *Client, newRoomCode string) {
 		}
 	}
 
-	// Add to new room
-	client.RoomCode = newRoomCode
-	if _, ok := h.rooms[newRoomCode]; !ok {
-		h.rooms[newRoomCode] = make(map[string]*Client)
+	client.RoomCode = targetRoom
+	if _, ok := h.rooms[targetRoom]; !ok {
+		h.rooms[targetRoom] = make(map[string]*Client)
 	}
-	h.rooms[newRoomCode][client.ID] = client
+	h.rooms[targetRoom][client.ID] = client
 	h.mu.Unlock()
 
-	log.Printf("[Hub] Peer %s switched from room [%s] -> [%s]", client.DeviceName, oldRoomCode, newRoomCode)
-
-	// Persist new room code to Neon Postgres
-	if h.db != nil {
-		go func(code string) {
-			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			_ = h.db.UpsertRoom(ctx, code)
-		}(newRoomCode)
-	}
-
-	// Broadcast peer-list to both old and new rooms
+	log.Printf("[Hub] Peer %s switched room [%s] -> [%s]", client.DeviceName, oldRoomCode, targetRoom)
 	h.broadcastPeerList(oldRoomCode)
-	h.broadcastPeerList(newRoomCode)
+	h.broadcastPeerList(targetRoom)
 }
 
-// broadcastPeerList sends the current peer list in a room to all connected peers in that room
 func (h *Hub) broadcastPeerList(roomCode string) {
 	h.mu.RLock()
 	room, ok := h.rooms[roomCode]
@@ -166,7 +196,6 @@ func (h *Hub) broadcastPeerList(roomCode string) {
 		return
 	}
 
-	// Create list of all peers currently in this room
 	peerList := make([]PeerDTO, 0, len(room))
 	recipients := make([]*Client, 0, len(room))
 	for _, c := range room {
@@ -209,7 +238,6 @@ func (h *Hub) broadcastPeerList(roomCode string) {
 	}
 }
 
-// broadcastEnvelopeToRoom forwards an envelope to all peers in a room except the sender
 func (h *Hub) broadcastEnvelopeToRoom(roomCode, senderID string, env Envelope) {
 	h.mu.RLock()
 	room, ok := h.rooms[roomCode]
@@ -239,7 +267,7 @@ func (h *Hub) broadcastEnvelopeToRoom(roomCode, senderID string, env Envelope) {
 	}
 }
 
-// ServeWS upgrades the HTTP connection and handles peer registration
+// ServeWS upgrades the HTTP connection and registers the peer in STUDIO-LAN or ?room=CODE-XXXXXX.
 func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
@@ -247,16 +275,15 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	clientIP := subnet.ExtractClientIP(r)
-	subnetCIDR, _ := subnet.DeriveSubnetCIDR(clientIP)
-
+	clientIP := extractClientIP(r)
 	query := r.URL.Query()
-	deviceName := query.Get("deviceName")
+
+	deviceName := query.Get("name")
 	if deviceName == "" {
-		deviceName = query.Get("name")
+		deviceName = query.Get("deviceName")
 	}
 	if deviceName == "" {
-		deviceName = "Anonymous Device"
+		deviceName = "Studio Device"
 	}
 
 	deviceType := query.Get("deviceType")
@@ -264,22 +291,19 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		deviceType = "desktop"
 	}
 
-	peerID := query.Get("peerId")
+	peerID := query.Get("id")
 	if peerID == "" {
-		peerID = query.Get("id")
+		peerID = query.Get("peerId")
 	}
 	if peerID == "" {
 		peerID = uuid.New().String()
 	}
 
-	// Room assignment: default all connected clients to #STUDIO-LAN unless custom room is specified
-	roomCode := query.Get("roomCode")
-	if roomCode == "" {
-		roomCode = query.Get("room")
+	roomParam := query.Get("room")
+	if roomParam == "" {
+		roomParam = query.Get("roomCode")
 	}
-	if roomCode == "" {
-		roomCode = "#STUDIO-LAN"
-	}
+	roomCode := normalizeRoom(roomParam)
 
 	client := &Client{
 		Hub:        h,
@@ -289,7 +313,6 @@ func (h *Hub) ServeWS(w http.ResponseWriter, r *http.Request) {
 		DeviceName: deviceName,
 		DeviceType: deviceType,
 		RoomCode:   roomCode,
-		SubnetCIDR: subnetCIDR,
 		IP:         clientIP,
 	}
 

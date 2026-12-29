@@ -15,7 +15,12 @@ export const TransferModal: React.FC<TransferModalProps> = ({ request, onAccept,
   const isBatch = (request.batchCount || 1) > 1;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in">
+    <div
+      role="dialog"
+      aria-modal="true"
+      data-modal="true"
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in"
+    >
       <div className="bg-[#FAF7F2] rounded-3xl p-6 sm:p-8 max-w-md w-full shadow-2xl border border-stone-200 transform transition-all">
         <div className="flex items-center justify-between mb-5">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">

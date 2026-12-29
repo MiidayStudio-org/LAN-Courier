@@ -49,6 +49,8 @@ export function SecretBeamModal({
     <>
       <button
         onClick={() => setIsOpen(true)}
+        data-cursor-label="ENCRYPT & SEND NOTE"
+        data-cursor-hint="Encrypt sensitive passwords or notes client-side with AES-GCM"
         className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-stone-50 text-stone-800 border border-stone-200/90 shadow-2xs transition-all hover:scale-[1.02] active:scale-[0.98]"
       >
         <Lock className="w-3.5 h-3.5 text-stone-700" />
@@ -59,7 +61,12 @@ export function SecretBeamModal({
       </button>
 
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in"
+        >
           <div className="bg-[#FAF7F2] rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl border border-stone-200 max-h-[90vh] overflow-y-auto relative">
             <button
               onClick={() => setIsOpen(false)}

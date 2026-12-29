@@ -1,31 +1,59 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { Peer, SignalingMessage, FileMetadata, TransferState, ConsentRequest, SecretNote, ReceivedFile, LedgerEntry } from '../types';
+import {
+  Peer,
+  SignalingMessage,
+  FileMetadata,
+  TransferState,
+  ConsentRequest,
+  SecretNote,
+  ReceivedFile,
+  LedgerEntry,
+} from '../types';
 import { getDeviceIdentity } from '../utils/names';
 import { encryptText, decryptText, EncryptedPayload } from '../utils/crypto';
-import { playConnectSound, playTransferStartSound, playTransferCompleteSound, playSecretSound } from '../lib/audio';
+import {
+  playConnectSound,
+  playTransferStartSound,
+  playTransferCompleteSound,
+  playSecretSound,
+} from '../lib/audio';
 import { FileItem } from '../utils/fileTree';
 
-const CHUNK_SIZE = 64 * 1024; // 64 KB binary chunks for high-speed beam
+const CHUNK_SIZE = 64 * 1024; // 64 KB binary chunks
 const MAX_BUFFERED_AMOUNT = 8 * 1024 * 1024; // 8 MB backpressure threshold
 const LOW_BUFFERED_THRESHOLD = 2 * 1024 * 1024; // 2 MB resume threshold
-const DEFAULT_STUDIO_ROOM = '#STUDIO-LAN';
+const DEFAULT_STUDIO_ROOM = 'STUDIO-LAN';
 
 const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:global.stun.twilio.com:3478' },
+    { urls: 'stun:stun1.l.google.com:19302' },
   ],
   iceCandidatePoolSize: 10,
 };
+
+function normalizeRoomCode(code: string | null | undefined): string {
+  const cleaned = (code || '').trim().replace(/^#/, '').toUpperCase();
+  return cleaned || DEFAULT_STUDIO_ROOM;
+}
+
+function resolveMimeType(file: File): string {
+  if (file.type) return file.type;
+  const lower = file.name.toLowerCase();
+  if (/\.(mp4|mov|m4v|mkv|webm)$/.test(lower)) return 'video/mp4';
+  return 'application/octet-stream';
+}
 
 export function useWebRTC() {
   const [self, setSelf] = useState(getDeviceIdentity());
   const [peers, setPeers] = useState<Peer[]>([]);
   const [myIP, setMyIP] = useState<string>('');
-  const [roomCode, setRoomCode] = useState<string>(() => localStorage.getItem('lan_courier_room_code') || DEFAULT_STUDIO_ROOM);
+  const [roomCode, setRoomCode] = useState<string>(() =>
+    normalizeRoomCode(localStorage.getItem('lan_courier_room_code'))
+  );
   const [isCustomRoom, setIsCustomRoom] = useState<boolean>(() => {
-    const saved = localStorage.getItem('lan_courier_room_code');
-    return Boolean(saved && saved !== DEFAULT_STUDIO_ROOM);
+    const saved = normalizeRoomCode(localStorage.getItem('lan_courier_room_code'));
+    return saved !== DEFAULT_STUDIO_ROOM;
   });
   const [isConnected, setIsConnected] = useState<boolean>(false);
   const [activeTransfers, setActiveTransfers] = useState<Map<string, TransferState>>(new Map());
@@ -42,36 +70,79 @@ export function useWebRTC() {
   });
 
   const wsRef = useRef<WebSocket | null>(null);
+  const peersRef = useRef<Peer[]>([]);
+  const roomCodeRef = useRef<string>(roomCode);
   const peerConnections = useRef<Map<string, RTCPeerConnection>>(new Map());
   const dataChannels = useRef<Map<string, RTCDataChannel>>(new Map());
 
-  // Persist session ledger
+  useEffect(() => {
+    peersRef.current = peers;
+  }, [peers]);
+
+  useEffect(() => {
+    roomCodeRef.current = roomCode;
+  }, [roomCode]);
+
   useEffect(() => {
     try {
       localStorage.setItem('lan_courier_ledger', JSON.stringify(transferLedger.slice(0, 50)));
     } catch {
-      // Ignore quota exceeded
+      // Ignore storage quota errors
     }
   }, [transferLedger]);
 
-  // Receiver-side file assembling buffers: transferId -> metadata & chunks
-  const receivingBuffers = useRef<Map<string, {
-    metadata: FileMetadata;
-    senderId: string;
-    senderName: string;
-    chunks: ArrayBuffer[];
-    receivedBytes: number;
-    startTime: number;
-    lastCalcTime: number;
-    lastCalcBytes: number;
-  }>>(new Map());
+  // Receiver-side assembling buffers
+  const receivingBuffers = useRef<
+    Map<
+      string,
+      {
+        metadata: FileMetadata;
+        senderId: string;
+        senderName: string;
+        chunks: ArrayBuffer[];
+        receivedBytes: number;
+        startTime: number;
+        lastCalcTime: number;
+        lastCalcBytes: number;
+      }
+    >
+  >(new Map());
 
-  // Sender file queue for pending transfers
-  const pendingFilesToSend = useRef<Map<string, { items: FileItem[]; targetPeerId: string; targetPeerName: string }>>(new Map());
+  // Sender file queue for consent-gated transfers
+  const pendingFilesToSend = useRef<
+    Map<string, { items: FileItem[]; targetPeerId: string; targetPeerName: string }>
+  >(new Map());
 
-  // 1. Establish WebSocket Signaling Connection with Dynamic Addressing
+  const updateTransfer = useCallback((id: string, updater: (prev: TransferState) => TransferState) => {
+    setActiveTransfers((prev) => {
+      const next = new Map(prev);
+      const current = next.get(id);
+      if (current) {
+        next.set(id, updater(current));
+      }
+      return next;
+    });
+  }, []);
+
+  const recordToLedger = useCallback((entry: LedgerEntry) => {
+    setTransferLedger((prev) => [entry, ...prev.filter((e) => e.id !== entry.id)].slice(0, 50));
+  }, []);
+
+  const sendEnvelope = useCallback((env: Partial<SignalingMessage>) => {
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify(env));
+    }
+  }, []);
+
+  const closeAllPeerConnections = useCallback(() => {
+    peerConnections.current.forEach((pc) => pc.close());
+    peerConnections.current.clear();
+    dataChannels.current.clear();
+  }, []);
+
+  // 1. WebSocket Signaling Connection
   useEffect(() => {
-    let reconnectTimeout: any = null;
+    let reconnectTimeout: ReturnType<typeof setTimeout> | null = null;
     let isMounted = true;
     let hasPlayedConnectSound = false;
     let wsInstance: WebSocket | null = null;
@@ -82,32 +153,19 @@ export function useWebRTC() {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const hostname = window.location.hostname || 'localhost';
       const host = window.location.host;
+      const effectiveRoom = normalizeRoomCode(roomCodeRef.current);
 
-      const effectiveRoom = roomCode || DEFAULT_STUDIO_ROOM;
       const queryParams = new URLSearchParams({
         id: self.id,
-        peerId: self.id,
         name: self.name,
-        deviceName: self.name,
         deviceType: self.type,
         room: effectiveRoom,
-        roomCode: effectiveRoom,
       });
 
-      // Target WS URL determination:
-      // Priority 1: import.meta.env.VITE_WS_URL or VITE_SIGNALING_URL
-      // Priority 2: Fallback to ${protocol}//${window.location.hostname}:8080/ws
-      // Priority 3: Relative path ${protocol}//${host}/ws
       const envWsUrl = import.meta.env.VITE_WS_URL || import.meta.env.VITE_SIGNALING_URL;
-      let primaryUrl: string;
-
-      if (envWsUrl) {
-        const separator = envWsUrl.includes('?') ? '&' : '?';
-        primaryUrl = `${envWsUrl}${separator}${queryParams.toString()}`;
-      } else {
-        primaryUrl = `${protocol}//${hostname}:8080/ws?${queryParams.toString()}`;
-      }
-
+      const baseWsUrl = envWsUrl || `${protocol}//${hostname}:8080/ws`;
+      const separator = baseWsUrl.includes('?') ? '&' : '?';
+      const primaryUrl = `${baseWsUrl}${separator}${queryParams.toString()}`;
       const proxyFallbackUrl = `${protocol}//${host}/ws?${queryParams.toString()}`;
 
       try {
@@ -125,7 +183,6 @@ export function useWebRTC() {
 
       wsInstance.onopen = () => {
         if (!isMounted) return;
-        console.log(`[Signaling] Connected to Hub room [${effectiveRoom}] via ${wsInstance?.url}`);
         setIsConnected(true);
         if (!hasPlayedConnectSound) {
           playConnectSound();
@@ -140,8 +197,7 @@ export function useWebRTC() {
       };
 
       wsInstance.onerror = () => {
-        // If primary connection to direct 8080 fails, try proxy
-        if (wsInstance && !wsInstance.url.includes(host) && host) {
+        if (!envWsUrl && wsInstance && !wsInstance.url.includes(host) && host) {
           try {
             const fallbackWs = new WebSocket(proxyFallbackUrl);
             wsRef.current = fallbackWs;
@@ -151,7 +207,7 @@ export function useWebRTC() {
             fallbackWs.onmessage = wsInstance.onmessage;
             return;
           } catch {
-            // continue
+            // Fall through to close
           }
         }
         if (wsInstance) wsInstance.close();
@@ -159,8 +215,11 @@ export function useWebRTC() {
 
       wsInstance.onmessage = async (event) => {
         try {
-          const env: SignalingMessage = JSON.parse(event.data);
-          await handleSignalingEnvelope(env);
+          const lines = String(event.data).split('\n').filter(Boolean);
+          for (const line of lines) {
+            const env: SignalingMessage = JSON.parse(line);
+            await handleSignalingEnvelope(env);
+          }
         } catch (err) {
           console.error('[Signaling] Parse error:', err);
         }
@@ -177,38 +236,12 @@ export function useWebRTC() {
 
     return () => {
       isMounted = false;
-      clearTimeout(reconnectTimeout);
+      if (reconnectTimeout) clearTimeout(reconnectTimeout);
       clearInterval(pingInterval);
       if (wsRef.current) wsRef.current.close();
-      peerConnections.current.forEach((pc) => pc.close());
-      peerConnections.current.clear();
-      dataChannels.current.clear();
+      closeAllPeerConnections();
     };
-  }, [self.id, self.name, self.type, roomCode]);
-
-  // Send signaling message helper
-  const sendEnvelope = useCallback((env: Partial<SignalingMessage>) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(env));
-    }
-  }, []);
-
-  // Update transfer state helper
-  const updateTransfer = useCallback((id: string, updater: (prev: TransferState) => TransferState) => {
-    setActiveTransfers((prev) => {
-      const next = new Map(prev);
-      const current = next.get(id);
-      if (current) {
-        next.set(id, updater(current));
-      }
-      return next;
-    });
-  }, []);
-
-  // Record completed/failed transfer to ledger
-  const recordToLedger = useCallback((entry: LedgerEntry) => {
-    setTransferLedger((prev) => [entry, ...prev.filter((e) => e.id !== entry.id)].slice(0, 50));
-  }, []);
+  }, [self.id, self.name, self.type, roomCode, closeAllPeerConnections]);
 
   // 2. Handle Incoming Signaling Envelopes
   const handleSignalingEnvelope = async (env: SignalingMessage) => {
@@ -216,7 +249,9 @@ export function useWebRTC() {
       case 'peer-list': {
         const payload = env.payload;
         if (payload?.roomCode) {
-          setRoomCode(payload.roomCode);
+          const normalized = normalizeRoomCode(payload.roomCode);
+          setRoomCode(normalized);
+          setIsCustomRoom(normalized !== DEFAULT_STUDIO_ROOM);
         }
         if (payload?.peers) {
           const selfPeer = payload.peers.find((p: Peer) => p.id === self.id);
@@ -307,13 +342,15 @@ export function useWebRTC() {
         if (env.payload?.encrypted) {
           playSecretSound();
           const newSecret: SecretNote = {
-            id: env.payload.id || (crypto.randomUUID ? crypto.randomUUID() : 'sec-' + Math.random().toString(36).substring(2, 9)),
+            id:
+              env.payload.id ||
+              (crypto.randomUUID ? crypto.randomUUID() : 'sec-' + Math.random().toString(36).substring(2, 9)),
             senderName: env.payload.senderName || 'Studio Peer',
             encrypted: env.payload.encrypted,
             timestamp: Date.now(),
             status: 'locked',
           };
-          setSecretNotes((prev) => [newSecret, ...prev]);
+          setSecretNotes((prev) => [newSecret, ...prev.filter((n) => n.id !== newSecret.id)]);
         }
         break;
       }
@@ -323,7 +360,7 @@ export function useWebRTC() {
   // 3. Initialize RTCPeerConnection
   const getOrCreatePeerConnection = (targetPeerId: string): RTCPeerConnection => {
     let pc = peerConnections.current.get(targetPeerId);
-    if (pc && pc.signalingState !== 'closed') {
+    if (pc && pc.signalingState !== 'closed' && pc.connectionState !== 'failed') {
       return pc;
     }
 
@@ -349,12 +386,56 @@ export function useWebRTC() {
     return pc;
   };
 
-  // 4. Setup DataChannel listeners
+  // Ensure an open RTCDataChannel to targetPeerId
+  const ensureOpenDataChannel = async (targetPeerId: string): Promise<RTCDataChannel> => {
+    const existing = dataChannels.current.get(targetPeerId);
+    if (existing && existing.readyState === 'open') {
+      return existing;
+    }
+
+    let channel = existing;
+    if (!channel || channel.readyState === 'closing' || channel.readyState === 'closed') {
+      const pc = getOrCreatePeerConnection(targetPeerId);
+      channel = pc.createDataChannel('courier-stream', { ordered: true });
+      channel.binaryType = 'arraybuffer';
+      channel.bufferedAmountLowThreshold = LOW_BUFFERED_THRESHOLD;
+      setupDataChannelEvents(channel, targetPeerId);
+      dataChannels.current.set(targetPeerId, channel);
+
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      sendEnvelope({
+        type: 'offer',
+        to: targetPeerId,
+        payload: offer,
+      });
+    }
+
+    const activeChannel = channel;
+    await new Promise<void>((resolve, reject) => {
+      if (activeChannel.readyState === 'open') return resolve();
+      const timeout = setTimeout(() => {
+        activeChannel.removeEventListener('open', onOpen);
+        reject(new Error('DataChannel connection timeout'));
+      }, 15000);
+      const onOpen = () => {
+        clearTimeout(timeout);
+        activeChannel.removeEventListener('open', onOpen);
+        resolve();
+      };
+      activeChannel.addEventListener('open', onOpen);
+    });
+
+    return activeChannel;
+  };
+
+  // 4. Setup DataChannel Listeners
   const setupDataChannelEvents = (channel: RTCDataChannel, peerId: string) => {
     channel.binaryType = 'arraybuffer';
+    channel.bufferedAmountLowThreshold = LOW_BUFFERED_THRESHOLD;
 
     channel.onopen = () => {
-      console.log(`[DataChannel] Active & Ready with Peer: ${peerId}`);
+      console.log(`[DataChannel] Open with peer: ${peerId}`);
     };
 
     channel.onmessage = (event) => {
@@ -363,7 +444,7 @@ export function useWebRTC() {
           const control = JSON.parse(event.data);
           handleDataChannelControl(control, peerId);
         } catch (e) {
-          console.error('[DataChannel] Control frame error', e);
+          console.error('[DataChannel] Control frame parse error', e);
         }
       } else if (event.data instanceof ArrayBuffer) {
         handleIncomingChunk(event.data, peerId);
@@ -371,26 +452,46 @@ export function useWebRTC() {
     };
   };
 
-  // 5. Handle Control Headers (MIME & Metadata Preservation)
+  // 5. Handle Control Headers & Encrypted Notes over DataChannel
   const handleDataChannelControl = (control: any, peerId: string) => {
+    if (control.type === 'encrypted-secret' && control.encrypted) {
+      playSecretSound();
+      const peer = peersRef.current.find((p) => p.id === peerId);
+      const newSecret: SecretNote = {
+        id:
+          control.id ||
+          (crypto.randomUUID ? crypto.randomUUID() : 'sec-' + Math.random().toString(36).substring(2, 9)),
+        senderName: control.senderName || peer?.deviceName || 'Studio Peer',
+        encrypted: control.encrypted,
+        timestamp: Date.now(),
+        status: 'locked',
+      };
+      setSecretNotes((prev) => [newSecret, ...prev.filter((n) => n.id !== newSecret.id)]);
+      return;
+    }
+
     if (control.type === 'start' || control.type === 'file-start' || control.type === 'file-meta') {
-      const transferId = control.id || control.fileId || (control.metadata && control.metadata.id) || (crypto.randomUUID ? crypto.randomUUID() : 'tx-' + Math.random().toString(36).substring(2, 9));
-      const fileName = control.name || (control.metadata && control.metadata.name) || 'media-beam';
-      const fileSize = control.size || (control.metadata && control.metadata.size) || 0;
-      const mimeType = control.mimeType || control.type_mime || (control.metadata && control.metadata.type) || 'application/octet-stream';
+      const transferId =
+        control.id ||
+        control.fileId ||
+        control.metadata?.id ||
+        (crypto.randomUUID ? crypto.randomUUID() : 'tx-' + Math.random().toString(36).substring(2, 9));
+      const fileName = control.name || control.metadata?.name || 'media-beam';
+      const fileSize = control.size || control.metadata?.size || 0;
+      const mimeType =
+        control.mimeType || control.type_mime || control.metadata?.type || 'application/octet-stream';
 
       const metadata: FileMetadata = {
         id: transferId,
         name: fileName,
-        relativePath: (control.metadata && control.metadata.relativePath) || fileName,
+        relativePath: control.metadata?.relativePath || fileName,
         size: fileSize,
         type: mimeType,
         chunkCount: Math.ceil(fileSize / CHUNK_SIZE),
         chunkSize: CHUNK_SIZE,
       };
 
-      const peer = peers.find((p) => p.id === peerId);
-
+      const peer = peersRef.current.find((p) => p.id === peerId);
       playTransferStartSound();
 
       receivingBuffers.current.set(transferId, {
@@ -429,7 +530,6 @@ export function useWebRTC() {
       if (transferId) {
         finalizeReceivedFile(transferId);
       } else {
-        // Fallback to first matching buffer for this sender
         for (const [id, buf] of receivingBuffers.current.entries()) {
           if (buf.senderId === peerId) {
             finalizeReceivedFile(id);
@@ -440,7 +540,7 @@ export function useWebRTC() {
     }
   };
 
-  // 6. Handle Incoming 64KB Binary Chunks
+  // 6. Accumulate Incoming 64KB Binary Chunks
   const handleIncomingChunk = (chunk: ArrayBuffer, peerId: string) => {
     for (const [transferId, buf] of receivingBuffers.current.entries()) {
       if (buf.senderId === peerId) {
@@ -452,12 +552,12 @@ export function useWebRTC() {
 
         let speedMbps = 0;
         let timeRemaining = 0;
-        if (now - buf.lastCalcTime > 300) {
+        if (now - buf.lastCalcTime > 250) {
           const deltaBytes = buf.receivedBytes - buf.lastCalcBytes;
           const deltaTime = (now - buf.lastCalcTime) / 1000;
-          speedMbps = (deltaBytes / (1024 * 1024)) / (deltaTime || 1);
+          speedMbps = deltaBytes / (1024 * 1024) / (deltaTime || 1);
           const remainingBytes = buf.metadata.size - buf.receivedBytes;
-          timeRemaining = speedMbps > 0 ? (remainingBytes / (1024 * 1024)) / speedMbps : 0;
+          timeRemaining = speedMbps > 0 ? remainingBytes / (1024 * 1024) / speedMbps : 0;
           buf.lastCalcTime = now;
           buf.lastCalcBytes = buf.receivedBytes;
         }
@@ -478,7 +578,7 @@ export function useWebRTC() {
     }
   };
 
-  // 7. Receiver Auto-Save & Harmonic Completion
+  // 7. Receiver Auto-Save & Cleanup
   const finalizeReceivedFile = (transferId: string) => {
     const buf = receivingBuffers.current.get(transferId);
     if (!buf) return;
@@ -486,9 +586,10 @@ export function useWebRTC() {
     playTransferCompleteSound();
 
     const blob = new Blob(buf.chunks, { type: buf.metadata.type || 'application/octet-stream' });
+    buf.chunks.length = 0; // Release chunk array references immediately
     const downloadUrl = URL.createObjectURL(blob);
     const durationMs = Date.now() - buf.startTime;
-    const finalSpeed = durationMs > 0 ? (buf.metadata.size / (1024 * 1024)) / (durationMs / 1000) : 0;
+    const finalSpeed = durationMs > 0 ? buf.metadata.size / (1024 * 1024) / (durationMs / 1000) : 0;
 
     const receivedItem: ReceivedFile = {
       id: transferId,
@@ -502,7 +603,6 @@ export function useWebRTC() {
     };
     setReceivedFiles((prev) => [receivedItem, ...prev]);
 
-    // Receiver Auto-Save via Programmatic Anchor
     try {
       const a = document.createElement('a');
       a.href = downloadUrl;
@@ -511,7 +611,7 @@ export function useWebRTC() {
       a.click();
       document.body.removeChild(a);
     } catch (e) {
-      console.warn('[Download] Auto-save blocked by browser policy, accessible in drawer:', e);
+      console.warn('[Download] Auto-save blocked by browser policy; available in drawer:', e);
     }
 
     updateTransfer(transferId, (t) => ({
@@ -521,7 +621,6 @@ export function useWebRTC() {
       status: 'completed',
     }));
 
-    // Record in local session ledger
     recordToLedger({
       id: transferId,
       fileName: buf.metadata.name,
@@ -534,28 +633,18 @@ export function useWebRTC() {
       status: 'completed',
     });
 
-    // Post metrics to Go backend ledger
-    logTransferLedger({
-      roomCode: roomCode || DEFAULT_STUDIO_ROOM,
-      fileName: buf.metadata.name,
-      fileSizeBytes: buf.metadata.size,
-      mimeType: buf.metadata.type,
-      senderDevice: buf.senderName,
-      receiverDevice: self.name,
-      durationMs,
-      status: 'COMPLETED',
-    });
-
     receivingBuffers.current.delete(transferId);
     setTimeout(() => URL.revokeObjectURL(downloadUrl), 180000);
   };
 
-  // 8. Initiate File or Directory Batch Transfer
+  // 8. Initiate Consent-Gated File / Batch Transfer
   const sendFiles = async (targetPeerId: string, items: FileItem[]) => {
     if (items.length === 0) return;
 
-    const transferId = crypto.randomUUID ? crypto.randomUUID() : 'tx-' + Math.random().toString(36).substring(2, 9);
-    const targetPeer = peers.find((p) => p.id === targetPeerId);
+    const transferId = crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'tx-' + Math.random().toString(36).substring(2, 9);
+    const targetPeer = peersRef.current.find((p) => p.id === targetPeerId);
     const targetPeerName = targetPeer?.deviceName || 'Studio Peer';
 
     pendingFilesToSend.current.set(transferId, { items, targetPeerId, targetPeerName });
@@ -568,7 +657,7 @@ export function useWebRTC() {
       name: items.length > 1 ? `${firstItem.file.name} (+${items.length - 1} files)` : firstItem.file.name,
       relativePath: firstItem.relativePath,
       size: totalBatchSize,
-      type: firstItem.file.type || 'application/octet-stream',
+      type: resolveMimeType(firstItem.file),
       chunkCount: Math.ceil(totalBatchSize / CHUNK_SIZE),
       chunkSize: CHUNK_SIZE,
     };
@@ -593,7 +682,6 @@ export function useWebRTC() {
       return next;
     });
 
-    // Request consent from receiver
     sendEnvelope({
       type: 'consent-request',
       to: targetPeerId,
@@ -607,38 +695,15 @@ export function useWebRTC() {
     });
   };
 
-  // 9. Backpressure Flow Control (64KB Slicing & 8MB threshold)
-  const initiateBatchSend = async (transferId: string, items: FileItem[], targetPeerId: string) => {
-    const pc = getOrCreatePeerConnection(targetPeerId);
+  // Direct auto-stream (used by 6-digit PIN rooms once receiver joins)
+  const sendFilesDirect = async (targetPeerId: string, items: FileItem[]) => {
+    if (items.length === 0) return;
 
-    let channel = dataChannels.current.get(targetPeerId);
-    if (!channel || channel.readyState !== 'open') {
-      channel = pc.createDataChannel('file-transfer', { ordered: true });
-      channel.binaryType = 'arraybuffer';
-      channel.bufferedAmountLowThreshold = LOW_BUFFERED_THRESHOLD;
-      setupDataChannelEvents(channel, targetPeerId);
-      dataChannels.current.set(targetPeerId, channel);
-
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      sendEnvelope({
-        type: 'offer',
-        to: targetPeerId,
-        payload: offer,
-      });
-
-      // Readiness Wait: Guarantee channel.readyState === "open" before transmitting
-      await new Promise<void>((resolve, reject) => {
-        if (channel?.readyState === 'open') return resolve();
-        const onOpen = () => {
-          channel?.removeEventListener('open', onOpen);
-          resolve();
-        };
-        channel?.addEventListener('open', onOpen);
-        setTimeout(() => reject(new Error('DataChannel connection timeout')), 12000);
-      });
-    }
-
+    const transferId = crypto.randomUUID
+      ? crypto.randomUUID()
+      : 'tx-' + Math.random().toString(36).substring(2, 9);
+    const targetPeer = peersRef.current.find((p) => p.id === targetPeerId);
+    const targetPeerName = targetPeer?.deviceName || 'Studio Peer';
     const totalBatchSize = items.reduce((acc, curr) => acc + curr.file.size, 0);
     const firstItem = items[0];
 
@@ -647,57 +712,101 @@ export function useWebRTC() {
       name: items.length > 1 ? `${firstItem.file.name} (+${items.length - 1} files)` : firstItem.file.name,
       relativePath: firstItem.relativePath,
       size: totalBatchSize,
-      type: firstItem.file.type || 'application/octet-stream',
+      type: resolveMimeType(firstItem.file),
       chunkCount: Math.ceil(totalBatchSize / CHUNK_SIZE),
       chunkSize: CHUNK_SIZE,
     };
 
-    // Send JSON start metadata packet (MIME Type Preservation)
-    channel.send(JSON.stringify({
-      type: 'start',
+    playTransferStartSound();
+    setActiveTransfers((prev) => {
+      const next = new Map(prev);
+      next.set(transferId, {
+        id: transferId,
+        peerId: targetPeerId,
+        peerName: targetPeerName,
+        fileName: metadata.name,
+        relativePath: metadata.relativePath,
+        fileSize: totalBatchSize,
+        fileType: metadata.type,
+        direction: 'sending',
+        progress: 0,
+        bytesTransferred: 0,
+        speedMbps: 0,
+        timeRemainingSeconds: 0,
+        status: 'in_progress',
+        startTime: Date.now(),
+      });
+      return next;
+    });
+
+    await initiateBatchSend(transferId, items, targetPeerId);
+  };
+
+  // 9. 64KB Chunking + 8MB Backpressure Flow Control
+  const initiateBatchSend = async (transferId: string, items: FileItem[], targetPeerId: string) => {
+    const totalBatchSize = items.reduce((acc, curr) => acc + curr.file.size, 0);
+    const firstItem = items[0];
+    const mimeType = resolveMimeType(firstItem.file);
+
+    const metadata: FileMetadata = {
       id: transferId,
-      name: metadata.name,
-      size: metadata.size,
-      mimeType: metadata.type || 'application/octet-stream',
-      metadata,
-    }));
+      name: items.length > 1 ? `${firstItem.file.name} (+${items.length - 1} files)` : firstItem.file.name,
+      relativePath: firstItem.relativePath,
+      size: totalBatchSize,
+      type: mimeType,
+      chunkCount: Math.ceil(totalBatchSize / CHUNK_SIZE),
+      chunkSize: CHUNK_SIZE,
+    };
 
-    const startTime = Date.now();
-    let overallOffset = 0;
-    let lastCalcTime = Date.now();
-    let lastCalcOffset = 0;
-
-    const targetPeer = peers.find((p) => p.id === targetPeerId);
+    const targetPeer = peersRef.current.find((p) => p.id === targetPeerId);
     const peerName = targetPeer?.deviceName || 'Studio Peer';
 
     try {
+      const dc = await ensureOpenDataChannel(targetPeerId);
+
+      // Send JSON header first: { type: "start", name, size, mimeType }
+      dc.send(
+        JSON.stringify({
+          type: 'start',
+          id: transferId,
+          name: metadata.name,
+          size: metadata.size,
+          mimeType,
+          metadata,
+        })
+      );
+
+      const startTime = Date.now();
+      let overallOffset = 0;
+      let lastCalcTime = Date.now();
+      let lastCalcOffset = 0;
+
       for (const item of items) {
         let fileOffset = 0;
         while (fileOffset < item.file.size) {
-          // Flow Control Backpressure: pause if buffered amount exceeds 8MB
-          if (channel.bufferedAmount > MAX_BUFFERED_AMOUNT) {
+          // Pause when bufferedAmount > 8MB and resume on onbufferedamountlow
+          if (dc.bufferedAmount > MAX_BUFFERED_AMOUNT) {
             await new Promise<void>((resolve) => {
-              const onLow = () => {
-                channel?.removeEventListener('bufferedamountlow', onLow);
+              dc.onbufferedamountlow = () => {
+                dc.onbufferedamountlow = null;
                 resolve();
               };
-              channel?.addEventListener('bufferedamountlow', onLow);
             });
           }
 
           const slice = item.file.slice(fileOffset, fileOffset + CHUNK_SIZE);
           const buffer = await slice.arrayBuffer();
-          channel.send(buffer);
+          dc.send(buffer);
           fileOffset += buffer.byteLength;
           overallOffset += buffer.byteLength;
 
           const now = Date.now();
-          if (now - lastCalcTime > 300 || overallOffset >= totalBatchSize) {
+          if (now - lastCalcTime > 250 || overallOffset >= totalBatchSize) {
             const deltaBytes = overallOffset - lastCalcOffset;
             const deltaTime = (now - lastCalcTime) / 1000;
-            const speedMbps = (deltaBytes / (1024 * 1024)) / (deltaTime || 1);
+            const speedMbps = deltaBytes / (1024 * 1024) / (deltaTime || 1);
             const remainingBytes = totalBatchSize - overallOffset;
-            const timeRemaining = speedMbps > 0 ? (remainingBytes / (1024 * 1024)) / speedMbps : 0;
+            const timeRemaining = speedMbps > 0 ? remainingBytes / (1024 * 1024) / speedMbps : 0;
 
             lastCalcTime = now;
             lastCalcOffset = overallOffset;
@@ -713,12 +822,11 @@ export function useWebRTC() {
         }
       }
 
-      // Signal completion with { type: "done" }
-      channel.send(JSON.stringify({ type: 'done', id: transferId, fileId: transferId }));
+      dc.send(JSON.stringify({ type: 'done', id: transferId, fileId: transferId }));
       playTransferCompleteSound();
 
       const totalDurationMs = Date.now() - startTime;
-      const finalSpeed = totalDurationMs > 0 ? (totalBatchSize / (1024 * 1024)) / (totalDurationMs / 1000) : 0;
+      const finalSpeed = totalDurationMs > 0 ? totalBatchSize / (1024 * 1024) / (totalDurationMs / 1000) : 0;
 
       updateTransfer(transferId, (t) => ({
         ...t,
@@ -727,7 +835,6 @@ export function useWebRTC() {
         status: 'completed',
       }));
 
-      // Record in session ledger
       recordToLedger({
         id: transferId,
         fileName: metadata.name,
@@ -738,18 +845,6 @@ export function useWebRTC() {
         durationMs: totalDurationMs,
         speedMbps: finalSpeed,
         status: 'completed',
-      });
-
-      // Post metrics to Go ledger backend
-      logTransferLedger({
-        roomCode: roomCode || DEFAULT_STUDIO_ROOM,
-        fileName: metadata.name,
-        fileSizeBytes: totalBatchSize,
-        mimeType: metadata.type,
-        senderDevice: self.name,
-        receiverDevice: peerName,
-        durationMs: totalDurationMs,
-        status: 'COMPLETED',
       });
     } catch (err: any) {
       console.error('[Send] Transfer stream error:', err);
@@ -788,26 +883,66 @@ export function useWebRTC() {
     setPendingConsent(null);
   };
 
-  // 11. End-to-End Encrypted Secret Note Beam
+  // 11. End-to-End Encrypted Secret Note over DataChannel (AES-GCM, zero server persistence)
   const sendSecretNote = async (text: string, passphrase: string, targetPeerId?: string) => {
     if (!text.trim() || !passphrase.trim()) return;
 
     const encrypted: EncryptedPayload = await encryptText(text.trim(), passphrase.trim());
+    const notePacket = {
+      type: 'encrypted-secret',
+      id: crypto.randomUUID
+        ? crypto.randomUUID()
+        : 'sec-' + Math.random().toString(36).substring(2, 9),
+      senderName: self.name,
+      encrypted,
+    };
+
     playSecretSound();
 
-    sendEnvelope({
-      type: 'encrypted-secret',
-      to: targetPeerId,
-      roomCode: roomCode || DEFAULT_STUDIO_ROOM,
-      payload: {
-        id: crypto.randomUUID ? crypto.randomUUID() : 'sec-' + Math.random().toString(36).substring(2, 9),
-        senderName: self.name,
-        encrypted,
-      },
-    });
+    if (targetPeerId) {
+      try {
+        const dc = await ensureOpenDataChannel(targetPeerId);
+        dc.send(JSON.stringify(notePacket));
+        return;
+      } catch {
+        sendEnvelope({
+          type: 'encrypted-secret',
+          to: targetPeerId,
+          roomCode: roomCodeRef.current || DEFAULT_STUDIO_ROOM,
+          payload: notePacket,
+        });
+        return;
+      }
+    }
+
+    // Room-wide broadcast: prefer open DataChannels, fallback to signaling envelope
+    const targets = peersRef.current.filter((p) => !p.id.startsWith('sim-'));
+    if (targets.length > 0) {
+      await Promise.all(
+        targets.map(async (peer) => {
+          try {
+            const dc = await ensureOpenDataChannel(peer.id);
+            dc.send(JSON.stringify(notePacket));
+          } catch {
+            sendEnvelope({
+              type: 'encrypted-secret',
+              to: peer.id,
+              roomCode: roomCodeRef.current || DEFAULT_STUDIO_ROOM,
+              payload: notePacket,
+            });
+          }
+        })
+      );
+    } else {
+      sendEnvelope({
+        type: 'encrypted-secret',
+        roomCode: roomCodeRef.current || DEFAULT_STUDIO_ROOM,
+        payload: notePacket,
+      });
+    }
   };
 
-  // 12. Decrypt Received Secret Note locally
+  // 12. Decrypt Received Secret Note Locally
   const decryptSecretNote = async (noteId: string, passphrase: string): Promise<boolean> => {
     const note = secretNotes.find((n) => n.id === noteId);
     if (!note) return false;
@@ -827,22 +962,29 @@ export function useWebRTC() {
     }
   };
 
-  // 13. Switch or Join Manual 6-Digit PIN Room
-  const joinCustomRoom = (pin: string) => {
-    const cleanPin = pin.trim().toUpperCase();
-    if (cleanPin) {
-      localStorage.setItem('lan_courier_room_code', cleanPin);
-      setRoomCode(cleanPin);
-      setIsCustomRoom(true);
+  // 13. Room Switching API: joinCodeRoom(code) & leaveCodeRoom()
+  const joinCodeRoom = useCallback(
+    (code: string) => {
+      const cleanPin = code.trim().replace(/^#/, '').toUpperCase();
+      if (!cleanPin) return;
+      const formattedRoom = cleanPin.startsWith('CODE-') || cleanPin === DEFAULT_STUDIO_ROOM
+        ? cleanPin
+        : `CODE-${cleanPin}`;
+
+      closeAllPeerConnections();
+      localStorage.setItem('lan_courier_room_code', formattedRoom);
+      setRoomCode(formattedRoom);
+      setIsCustomRoom(formattedRoom !== DEFAULT_STUDIO_ROOM);
       sendEnvelope({
         type: 'join-custom-room',
-        payload: { roomCode: cleanPin },
+        payload: { roomCode: formattedRoom },
       });
-    }
-  };
+    },
+    [closeAllPeerConnections, sendEnvelope]
+  );
 
-  // 14. Reset to Default Studio LAN Room
-  const resetToSubnetRoom = () => {
+  const leaveCodeRoom = useCallback(() => {
+    closeAllPeerConnections();
     localStorage.removeItem('lan_courier_room_code');
     setIsCustomRoom(false);
     setRoomCode(DEFAULT_STUDIO_ROOM);
@@ -850,14 +992,23 @@ export function useWebRTC() {
       type: 'join-custom-room',
       payload: { roomCode: DEFAULT_STUDIO_ROOM },
     });
-  };
+  }, [closeAllPeerConnections, sendEnvelope]);
 
-  // 15. Helper to simulate a local peer for testing
+  // 14. Simulate Peer for Local Testing
   const simulatePeer = () => {
     const mockId = 'sim-' + Math.random().toString(36).substring(2, 7);
-    const mockNames = ['Studio iPad Pro (M4)', 'iPhone 16 Pro Max', 'Editorial MacBook M3', 'Sony Cinema Rig'];
+    const mockNames = [
+      'Studio iPad Pro (M4)',
+      'iPhone 16 Pro Max',
+      'Editorial MacBook M3',
+      'Sony Cinema Rig',
+    ];
     const mockName = mockNames[Math.floor(Math.random() * mockNames.length)];
-    const mockType = mockName.includes('iPhone') ? 'mobile' : mockName.includes('iPad') ? 'tablet' : 'desktop';
+    const mockType = mockName.includes('iPhone')
+      ? 'mobile'
+      : mockName.includes('iPad')
+      ? 'tablet'
+      : 'desktop';
     const mockPeer: Peer = {
       id: mockId,
       deviceName: mockName,
@@ -866,21 +1017,6 @@ export function useWebRTC() {
       ip: myIP || '192.168.1.142',
     };
     setPeers((prev) => [mockPeer, ...prev.filter((p) => p.id !== mockId)]);
-  };
-
-  // 16. Helper to log metrics
-  const logTransferLedger = async (data: any) => {
-    try {
-      const backendBase = import.meta.env.VITE_BACKEND_URL || '';
-      const endpoint = backendBase ? `${backendBase}/api/transfers` : '/api/transfers';
-      await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(data),
-      });
-    } catch (e) {
-      console.warn('[Ledger] Transfer log push bypassed:', e);
-    }
   };
 
   const updateDeviceName = (newName: string) => {
@@ -913,11 +1049,14 @@ export function useWebRTC() {
     clearTransferLedger,
     dismissReceivedFile,
     sendFiles,
+    sendFilesDirect,
     respondConsent,
     sendSecretNote,
     decryptSecretNote,
-    joinCustomRoom,
-    resetToSubnetRoom,
+    joinCodeRoom,
+    leaveCodeRoom,
+    joinCustomRoom: joinCodeRoom,
+    resetToSubnetRoom: leaveCodeRoom,
     simulatePeer,
     updateDeviceName,
   };

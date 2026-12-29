@@ -3,18 +3,14 @@ import { QRCodeSVG } from 'qrcode.react';
 import { QrCode, Copy, Check, Wifi, X, ExternalLink, Smartphone } from 'lucide-react';
 
 interface QRCodeModalProps {
-  myIP: string;
+  myIP?: string;
 }
 
-export const QRCodeModal: React.FC<QRCodeModalProps> = ({ myIP }) => {
+export const QRCodeModal: React.FC<QRCodeModalProps> = () => {
   const [isOpen, setIsOpen] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // Compute live local LAN URL
-  const port = window.location.port ? `:${window.location.port}` : '';
-  const protocol = window.location.protocol;
-  const activeHost = myIP || window.location.hostname;
-  const pairUrl = `${protocol}//${activeHost}${port}`;
+  const pairUrl = window.location.origin;
 
   const handleCopy = () => {
     navigator.clipboard.writeText(pairUrl);
@@ -26,15 +22,22 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({ myIP }) => {
     <>
       <button
         onClick={() => setIsOpen(true)}
-        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-stone-50 text-stone-900 border border-stone-200/90 shadow-xs transition-all hover:scale-[1.02] active:scale-[0.98]"
+        data-cursor-label="SCAN QR TO PAIR"
+        data-cursor-hint="Open a mobile QR code to pair any phone on your network"
+        className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white hover:bg-stone-50 text-[#1C1917] border border-stone-200/80 shadow-2xs transition-all hover:scale-[1.02] active:scale-[0.98]"
         title="Pair Phone via QR Code"
       >
-        <QrCode className="w-3.5 h-3.5 text-amber-700" />
+        <QrCode className="w-3.5 h-3.5 text-amber-800" />
         <span>Pair Phone</span>
       </button>
 
       {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in">
+        <div
+          role="dialog"
+          aria-modal="true"
+          data-modal="true"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-xs animate-fade-in"
+        >
           <div className="bg-[#FAF7F2] rounded-3xl p-6 sm:p-8 max-w-sm w-full shadow-2xl border border-stone-200 relative">
             <button
               onClick={() => setIsOpen(false)}
@@ -44,19 +47,21 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({ myIP }) => {
             </button>
 
             <div className="flex items-center gap-3.5 mb-5">
-              <div className="w-12 h-12 rounded-2xl bg-white p-2.5 flex items-center justify-center shadow-xs border border-stone-200/90">
-                <Smartphone className="w-6 h-6 text-stone-800" />
+              <div className="w-12 h-12 rounded-2xl bg-white p-2.5 flex items-center justify-center shadow-xs border border-stone-200/80">
+                <Smartphone className="w-6 h-6 text-[#1C1917]" />
               </div>
               <div>
-                <h3 className="font-serif text-xl font-bold text-stone-900 leading-tight">
-                  Mobile QR Pairing
+                <h3 className="font-serif text-xl font-bold text-[#1C1917] leading-tight">
+                  Pair Phone
                 </h3>
-                <p className="text-xs text-stone-500 font-medium mt-0.5">Scan from phone on the same Wi-Fi</p>
+                <p className="text-xs text-stone-500 font-medium mt-0.5">
+                  Scan from your mobile camera
+                </p>
               </div>
             </div>
 
             {/* QR Code Container */}
-            <div className="bg-white rounded-3xl p-6 flex flex-col items-center justify-center border border-stone-200/90 shadow-sm mb-5">
+            <div className="bg-white rounded-3xl p-6 flex flex-col items-center justify-center border border-stone-200/80 shadow-sm mb-5">
               <div className="p-3 bg-white rounded-2xl border border-stone-100 shadow-inner">
                 <QRCodeSVG
                   value={pairUrl}
@@ -74,44 +79,27 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({ myIP }) => {
               </div>
             </div>
 
-            {/* Step Instructions */}
-            <div className="space-y-2 mb-5 text-xs text-stone-700 bg-amber-500/10 p-3.5 rounded-2xl border border-amber-600/20">
-              <div className="flex items-start gap-2.5">
-                <span className="w-4 h-4 rounded-full bg-amber-700 text-white font-bold flex items-center justify-center text-[10px] flex-shrink-0 mt-0.5">
-                  1
-                </span>
-                <span>Connect your phone to the same local Wi-Fi.</span>
-              </div>
-              <div className="flex items-start gap-2.5">
-                <span className="w-4 h-4 rounded-full bg-amber-700 text-white font-bold flex items-center justify-center text-[10px] flex-shrink-0 mt-0.5">
-                  2
-                </span>
-                <span>Scan this QR code with the Camera app to beam media.</span>
-              </div>
-            </div>
-
-            {/* Action Buttons */}
             <div className="flex gap-2">
               <button
                 onClick={handleCopy}
-                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-stone-900 hover:bg-stone-800 text-white text-xs font-semibold shadow-xs transition-colors"
+                className="flex-1 inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-2xl bg-[#1C1917] hover:bg-stone-800 text-white text-xs font-semibold shadow-xs transition-colors"
               >
                 {copied ? (
                   <>
                     <Check className="w-4 h-4 text-emerald-400" />
-                    <span>Copied Link!</span>
+                    <span>Copied URL!</span>
                   </>
                 ) : (
                   <>
                     <Copy className="w-4 h-4" />
-                    <span>Copy Address</span>
+                    <span>Copy URL</span>
                   </>
                 )}
               </button>
 
               <button
                 onClick={() => window.open(pairUrl, '_blank')}
-                title="Open in new window"
+                title="Open in new tab"
                 className="p-2.5 rounded-2xl bg-white hover:bg-stone-100 text-stone-700 border border-stone-200 transition-colors shadow-2xs"
               >
                 <ExternalLink className="w-4 h-4" />

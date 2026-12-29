@@ -11,39 +11,25 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/miidaystudio/lan-courier/server/internal/db"
 	"github.com/miidaystudio/lan-courier/server/internal/websocket"
 )
 
 func main() {
-	// 1. Read dynamic PORT from environment with fallback to "8080" for Render/cloud hosting
+	// Read PORT from environment with fallback to "8080" for Render & local LAN
 	port := os.Getenv("PORT")
 	if port == "" {
 		port = "8080"
 	}
 
-	dbURL := os.Getenv("DATABASE_URL")
-
-	var database *db.Database
-	var err error
-	if dbURL != "" {
-		database, err = db.NewDatabase(dbURL)
-		if err != nil {
-			log.Printf("[Warn] Database not reachable (%v). Operating without persistence.", err)
-		}
-	} else {
-		log.Println("[Info] No DATABASE_URL provided. Operating in zero-cloud ledger-free mode.")
-	}
-
-	// 2. Thread-safe in-memory room hub (Zero Redis)
-	hub := websocket.NewHub(database)
+	// Pure in-memory thread-safe room hub (zero Redis, zero database)
+	hub := websocket.NewHub()
 	go hub.Run()
 
 	mux := http.NewServeMux()
 
-	// 3. Mobile Reachability Ping Health Check Endpoint
+	// Health / reachability ping endpoint
 	mux.HandleFunc("/ping", func(w http.ResponseWriter, r *http.Request) {
-		enableCORS(w, r)
+		enableCORS(w)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -53,14 +39,14 @@ func main() {
 		_, _ = fmt.Fprint(w, "pong")
 	})
 
-	// 4. WebSocket Signaling Route with Permissive CORS Handshake
+	// WebSocket signaling route
 	mux.HandleFunc("/ws", func(w http.ResponseWriter, r *http.Request) {
 		hub.ServeWS(w, r)
 	})
 
-	// 5. API Health Status
+	// API health status
 	mux.HandleFunc("/api/health", func(w http.ResponseWriter, r *http.Request) {
-		enableCORS(w, r)
+		enableCORS(w)
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)
 			return
@@ -69,48 +55,12 @@ func main() {
 		_ = json.NewEncoder(w).Encode(map[string]interface{}{
 			"status":    "healthy",
 			"engine":    "CourierStudio P2P Signaling Mesh",
-			"room":      "#STUDIO-LAN",
+			"room":      "STUDIO-LAN",
 			"timestamp": time.Now().UTC(),
 		})
 	})
 
-	// 6. Transfer Audit Endpoint
-	mux.HandleFunc("/api/transfers", func(w http.ResponseWriter, r *http.Request) {
-		enableCORS(w, r)
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusOK)
-			return
-		}
-
-		if r.Method != http.MethodPost {
-			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
-
-		var payload db.TransferLogPayload
-		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-			http.Error(w, "Invalid JSON payload: "+err.Error(), http.StatusBadRequest)
-			return
-		}
-
-		log.Printf("[Audit Ledger] File '%s' (%d bytes) %s -> %s (Duration: %dms, Status: %s, Room: %s)",
-			payload.FileName, payload.FileSizeBytes, payload.SenderDevice, payload.ReceiverDevice, payload.DurationMs, payload.Status, payload.RoomCode)
-
-		if database != nil {
-			ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-			defer cancel()
-			_ = database.RecordTransfer(ctx, payload)
-		}
-
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusCreated)
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "recorded",
-			"message": "Transfer metrics successfully logged",
-		})
-	})
-
-	// 7. Bind explicitly to 0.0.0.0:PORT
+	// Bind explicitly to 0.0.0.0:PORT so local Wi-Fi devices and Render can reach it
 	listenAddr := "0.0.0.0:" + port
 	server := &http.Server{
 		Addr:         listenAddr,
@@ -121,33 +71,28 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("🚀 CourierStudio Go WebSocket Hub listening on http://%s", listenAddr)
+		log.Printf("CourierStudio Go WebSocket Hub listening on http://%s", listenAddr)
 		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Printf("[Server Notice] Listen on %s encountered: %v. (If already running, service remains available)", listenAddr, err)
+			log.Fatalf("Server listen error on %s: %v", listenAddr, err)
 		}
 	}()
 
-	// Graceful shutdown handling
+	// Graceful shutdown
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	log.Println("Shutting down CourierStudio server...")
+	log.Println("Shutting down CourierStudio signaling server...")
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-
-	if database != nil {
-		database.Close()
-	}
 
 	if err := server.Shutdown(ctx); err != nil {
 		log.Printf("Server shutdown notice: %v", err)
 	}
-
 	log.Println("Server gracefully stopped")
 }
 
-func enableCORS(w http.ResponseWriter, r *http.Request) {
+func enableCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
